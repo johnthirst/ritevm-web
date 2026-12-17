@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ritevm — mruby 3.4.0 RITE 0300 Bytecode VM (WebAssembly)</title>
+  <style>
+    body { font: 15px/1.45 system-ui, -apple-system, sans-serif; max-width: 68rem; margin: 2rem auto; padding: 0 1rem; color: #1b1f23; }
+    h1 { margin-bottom: .25rem; }
+    .sub { color: #57606a; margin-top: 0; }
+    .row { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; margin: .75rem 0; }
+    label { font-weight: 600; }
+    select, input[type="file"], textarea { font: inherit; }
+    textarea { width: 100%; box-sizing: border-box; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px; padding: .5rem; border: 1px solid #bbb; border-radius: 4px; }
+    button { padding: .45rem 1rem; font: inherit; cursor: pointer; border: 1px solid #888; border-radius: 4px; background: #f6f8fa; }
+    button#run { background: #1f883d; color: #fff; border-color: #1a7f37; font-weight: 600; }
+    button:disabled { opacity: .5; cursor: default; }
+    .opts label { font-weight: 400; margin-right: .8rem; }
+    #status { font-weight: 600; margin: .5rem 0; color: #0969da; }
+    pre { min-height: 16rem; padding: 1rem; border: 1px solid #ccc; border-radius: 4px; background: #0d1117; color: #e6edf3; overflow: auto; white-space: pre-wrap; font: 13px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace; }
+  </style>
+</head>
+<body>
+  <h1>ritevm (WebAssembly)</h1>
+  <p class="sub">Zero-dependency C89 virtual machine for mruby 3.4.0 RITE 0300 (<code>.mrb</code>) bytecode, compiled to <code>wasm32-wasi</code>.</p>
+
+  <div class="row">
+    <label for="sample">Sample .mrb:</label>
+    <select id="sample">
+      <option value="samples/18_mandelbrot.mrb">18_mandelbrot.mrb — ASCII Mandelbrot</option>
+      <option value="samples/19_json.mrb">19_json.mrb — JSON parser &amp; serializer</option>
+      <option value="samples/20_lisp.mrb">20_lisp.mrb — Scheme/Lisp interpreter</option>
+      <option value="samples/21_sudoku.mrb">21_sudoku.mrb — 9x9 Sudoku solver</option>
+      <option value="samples/24_struct.mrb">24_struct.mrb — Struct class</option>
+      <option value="samples/25_time.mrb">25_time.mrb — Time class</option>
+      <option value="samples/no_mruby_regexp.mrb">no_mruby_regexp.mrb — Regexp &amp; MatchData</option>
+      <option value="samples/no_mruby_utf8.mrb">no_mruby_utf8.mrb — UTF-8 String</option>
+      <option value="samples/zmachine.mrb">zmachine.mrb — Z-machine v3 (upload .z3 story below)</option>
+    </select>
+    <span>or upload:</span>
+    <input id="mrbfile" type="file" accept=".mrb">
+  </div>
+
+  <div class="row">
+    <label for="datafile">Optional data file (e.g. <code>zork1.z3</code> / <code>czech.z3</code>):</label>
+    <input id="datafile" type="file">
+  </div>
+
+  <div class="row opts">
+    <label><input id="opt-time" type="checkbox" checked> <code>--time</code></label>
+    <label><input id="opt-disasm" type="checkbox"> <code>-d</code> (disassemble)</label>
+    <label><input id="opt-gc" type="checkbox"> <code>--gc-stress</code></label>
+  </div>
+
+  <details id="stdin-box">
+    <summary>Optional stdin (for programs using <code>gets</code>, e.g. Zork commands)</summary>
+    <textarea id="stdin" rows="4" placeholder="Optional lines sent to stdin..."></textarea>
+  </details>
+
+  <div class="row">
+    <button id="run" type="button">Run</button>
+    <button id="stop" type="button" disabled>Stop</button>
+    <button id="clear" type="button">Clear</button>
+  </div>
+
+  <p id="status" role="status">Ready.</p>
+  <pre id="output" aria-label="Program output"></pre>
+
+  <script src="runner.js"></script>
+</body>
+</html>
