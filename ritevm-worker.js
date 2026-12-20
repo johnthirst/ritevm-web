@@ -1,13 +1,13 @@
 "use strict";
 
-const EBADF = 8, EINVAL = 28, ENOENT = 44, ENOSYS = 52;
+const EBADF = 8, EINVAL = 28, ENOENT = 44;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const outDecoders = [null, new TextDecoder(), new TextDecoder()];
 
 let memory = null;
 let outBuf = "";
-let wasmPromise = null;
+const moduleCache = new Map();
 
 class ProcExit extends Error {
   constructor(code) {
@@ -32,14 +32,14 @@ function view() {
   return new DataView(memory.buffer);
 }
 
-function makeWasi(args, mrbBytes, extraFiles, stdinText) {
+function makeWasi(args, initialFiles, stdinText) {
   const argBytes = args.map((s) => encoder.encode(s + "\0"));
   const stdinBytes = encoder.encode(stdinText || "");
   let stdinPos = 0;
 
-  const files = new Map([["prog.mrb", new Uint8Array(mrbBytes)]]);
-  for (const ef of (extraFiles || [])) {
-    files.set(ef.name, new Uint8Array(ef.bytes));
+  const files = new Map();
+  for (const [name, bytes] of initialFiles.entries()) {
+    files.set(name, new Uint8Array(bytes));
   }
   const fds = new Map();
   let nextFd = 4;
@@ -49,7 +49,14 @@ function makeWasi(args, mrbBytes, extraFiles, stdinText) {
     return raw.replace(/^\.\//, "").replace(/^\/+/, "");
   }
 
-  return {
+  function writeFilestat(ptr, size, filetype) {
+    const v = view();
+    new Uint8Array(memory.buffer, ptr, 64).fill(0);
+    v.setUint8(ptr + 16, filetype);
+    v.setBigUint64(ptr + 32, BigInt(size), true);
+  }
+
+  const wasi = {
     args_sizes_get(argcPtr, argvBufSizePtr) {
       const v = view();
       let total = 0;
@@ -69,6 +76,15 @@ function makeWasi(args, mrbBytes, extraFiles, stdinText) {
       }
       return 0;
     },
+    environ_sizes_get(countPtr, bufSizePtr) {
+      const v = view();
+      v.setUint32(countPtr, 0, true);
+      v.setUint32(bufSizePtr, 0, true);
+      return 0;
+    },
+    environ_get() {
+      return 0;
+    },
     clock_time_get(clockId, _precision, timePtr) {
       const v = view();
       let ns;
@@ -79,6 +95,11 @@ function makeWasi(args, mrbBytes, extraFiles, stdinText) {
         ns = BigInt(Math.round(ms * 1000000));
       }
       v.setBigUint64(timePtr, ns, true);
+      return 0;
+    },
+    random_get(bufPtr, bufLen) {
+      const out = new Uint8Array(memory.buffer, bufPtr, bufLen);
+      for (let i = 0; i < bufLen; i++) out[i] = (Math.random() * 256) | 0;
       return 0;
     },
     fd_prestat_get(fd, bufPtr) {
@@ -93,13 +114,34 @@ function makeWasi(args, mrbBytes, extraFiles, stdinText) {
       new Uint8Array(memory.buffer, pathPtr, 1)[0] = 46; /* '.' */
       return 0;
     },
-    path_open(dirfd, _dirflags, pathPtr, pathLen, _oflags, _fsRightsBase, _fsRightsInh, _fdflags, openedFdPtr) {
+    path_filestat_get(dirfd, _flags, pathPtr, pathLen, statPtr) {
       if (dirfd !== 3) return EBADF;
       const name = cleanPath(pathPtr, pathLen);
+      if (name === "." || name === "") {
+        writeFilestat(statPtr, 0, 3);
+        return 0;
+      }
       const data = files.get(name);
       if (!data) return ENOENT;
+      writeFilestat(statPtr, data.length, 4);
+      return 0;
+    },
+    path_open(dirfd, _dirflags, pathPtr, pathLen, oflags, _fsRightsBase, _fsRightsInh, _fdflags, openedFdPtr) {
+      if (dirfd !== 3) return EBADF;
+      const name = cleanPath(pathPtr, pathLen);
+      const create = (oflags & 1) !== 0; /* O_CREAT */
+      const trunc = (oflags & 8) !== 0;  /* O_TRUNC */
+      let data = files.get(name);
+      if (!data) {
+        if (!create) return ENOENT;
+        data = new Uint8Array(0);
+        files.set(name, data);
+      } else if (trunc) {
+        data = new Uint8Array(0);
+        files.set(name, data);
+      }
       const fd = nextFd++;
-      fds.set(fd, { data, pos: 0 });
+      fds.set(fd, { name, data, pos: 0 });
       view().setUint32(openedFdPtr, fd, true);
       return 0;
     },
@@ -119,7 +161,24 @@ function makeWasi(args, mrbBytes, extraFiles, stdinText) {
       v.setBigUint64(statPtr + 16, 0xffffffffffffffffn, true);
       return 0;
     },
+    fd_filestat_get(fd, statPtr) {
+      if (fd <= 2) { writeFilestat(statPtr, 0, 2); return 0; }
+      if (fd === 3) { writeFilestat(statPtr, 0, 3); return 0; }
+      const h = fds.get(fd);
+      if (!h) return EBADF;
+      writeFilestat(statPtr, h.data.length, 4);
+      return 0;
+    },
     fd_fdstat_set_flags() {
+      return 0;
+    },
+    fd_advise() {
+      return 0;
+    },
+    fd_tell(fd, offPtr) {
+      const h = fds.get(fd);
+      if (!h) return EBADF;
+      view().setBigUint64(offPtr, BigInt(h.pos), true);
       return 0;
     },
     fd_read(fd, iovs, count, nreadPtr) {
@@ -173,13 +232,33 @@ function makeWasi(args, mrbBytes, extraFiles, stdinText) {
       return 0;
     },
     fd_write(fd, iovs, count, nwrittenPtr) {
-      if (fd !== 1 && fd !== 2) return EBADF;
       const v = view();
       let total = 0;
+      if (fd === 1 || fd === 2) {
+        for (let i = 0; i < count; i++) {
+          const ptr = v.getUint32(iovs + i * 8, true);
+          const len = v.getUint32(iovs + i * 8 + 4, true);
+          writeOut(fd, new Uint8Array(memory.buffer, ptr, len));
+          total += len;
+        }
+        v.setUint32(nwrittenPtr, total, true);
+        return 0;
+      }
+      const h = fds.get(fd);
+      if (!h) return EBADF;
       for (let i = 0; i < count; i++) {
         const ptr = v.getUint32(iovs + i * 8, true);
         const len = v.getUint32(iovs + i * 8 + 4, true);
-        writeOut(fd, new Uint8Array(memory.buffer, ptr, len));
+        const chunk = new Uint8Array(memory.buffer, ptr, len);
+        const end = h.pos + len;
+        if (end > h.data.length) {
+          const grown = new Uint8Array(end);
+          grown.set(h.data, 0);
+          h.data = grown;
+        }
+        h.data.set(chunk, h.pos);
+        h.pos = end;
+        files.set(h.name, h.data);
         total += len;
       }
       v.setUint32(nwrittenPtr, total, true);
@@ -187,45 +266,86 @@ function makeWasi(args, mrbBytes, extraFiles, stdinText) {
     },
     fd_close(fd) {
       if (fds.has(fd)) {
+        const h = fds.get(fd);
+        files.set(h.name, h.data);
         fds.delete(fd);
         return 0;
       }
       return (fd <= 3) ? 0 : EBADF;
     },
+    path_unlink_file(dirfd, pathPtr, pathLen) {
+      if (dirfd !== 3) return EBADF;
+      const name = cleanPath(pathPtr, pathLen);
+      files.delete(name);
+      return 0;
+    },
     proc_exit(code) {
       throw new ProcExit(code);
     }
   };
+  return { wasi, files };
 }
 
-async function getModule() {
-  if (!wasmPromise) {
-    wasmPromise = fetch("ritevm.wasm").then((resp) => {
-      if (!resp.ok) throw new Error("Failed to fetch ritevm.wasm (" + resp.status + ")");
-      return resp.arrayBuffer();
-    }).then((buf) => WebAssembly.compile(buf));
+async function getModule(url) {
+  if (!moduleCache.has(url)) {
+    moduleCache.set(
+      url,
+      fetch(url)
+        .then((resp) => {
+          if (!resp.ok) throw new Error("Failed to fetch " + url + " (" + resp.status + ")");
+          return resp.arrayBuffer();
+        })
+        .then((buf) => WebAssembly.compile(buf))
+    );
   }
-  return wasmPromise;
+  return moduleCache.get(url);
+}
+
+async function runWasiModule(url, args, initialFiles, stdinText) {
+  const mod = await getModule(url);
+  const { wasi, files } = makeWasi(args, initialFiles, stdinText);
+  const inst = await WebAssembly.instantiate(mod, { wasi_snapshot_preview1: wasi });
+  memory = inst.exports.memory;
+  let code = 0;
+  try {
+    inst.exports._start();
+  } catch (e) {
+    if (e instanceof ProcExit) code = e.code;
+    else throw e;
+  }
+  return { code, files };
 }
 
 onmessage = async (event) => {
-  const { mrb, flags = [], progArgs = [], extraFiles = [], stdin = "" } = event.data;
+  const { rb = null, mrb = null, flags = [], progArgs = [], extraFiles = [], stdin = "" } = event.data;
   outBuf = "";
   try {
-    const mod = await getModule();
-    const args = ["ritevm", ...flags, "prog.mrb", ...progArgs];
-    const wasi = makeWasi(args, mrb, extraFiles, stdin);
-    const inst = await WebAssembly.instantiate(mod, { wasi_snapshot_preview1: wasi });
-    memory = inst.exports.memory;
-    let code = 0;
-    try {
-      inst.exports._start();
-    } catch (e) {
-      if (e instanceof ProcExit) code = e.code;
-      else throw e;
+    let mrbBytes = mrb ? new Uint8Array(mrb) : null;
+
+    if (typeof rb === "string") {
+      const compFiles = new Map([["prog.rb", encoder.encode(rb)]]);
+      const comp = await runWasiModule("mrbc.wasm", ["mrbc", "-o", "prog.mrb", "prog.rb"], compFiles, "");
+      if (comp.code !== 0) {
+        flush();
+        postMessage({ type: "done", code: comp.code, message: "Compile failed (mrbc exit " + comp.code + ")." });
+        return;
+      }
+      mrbBytes = comp.files.get("prog.mrb");
+      if (!mrbBytes || mrbBytes.length === 0) {
+        flush();
+        postMessage({ type: "done", code: 1, message: "Compile error: mrbc produced no bytecode." });
+        return;
+      }
     }
+
+    const runFiles = new Map([["prog.mrb", mrbBytes]]);
+    for (const ef of (extraFiles || [])) {
+      runFiles.set(ef.name, new Uint8Array(ef.bytes));
+    }
+    const args = ["ritevm", ...flags, "prog.mrb", ...progArgs];
+    const res = await runWasiModule("ritevm.wasm", args, runFiles, stdin);
     flush();
-    postMessage({ type: "done", code, message: code === 0 ? "Finished (exit 0)." : "Exited with code " + code + "." });
+    postMessage({ type: "done", code: res.code, message: res.code === 0 ? "Finished (exit 0)." : "Exited with code " + res.code + "." });
   } catch (err) {
     flush();
     postMessage({ type: "done", code: 1, message: "Error: " + (err && err.message ? err.message : String(err)) });
