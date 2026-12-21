@@ -98,12 +98,17 @@ end
 # ---- Define Sinatra-style routes below! ----
 
 get "/" do |res|
-  "<h1>Welcome to MiniSinatra on ritevm!</h1><p>Try /hello/Ruby or /api/items/42</p>"
+  "<div style='font-family:system-ui,sans-serif;padding:16px'>" +
+  "<h1 style='color:#9b1c1c;margin-top:0'>Welcome to MiniSinatra on ritevm!</h1>" +
+  "<p>Rendered live from <strong>mruby 3.4.0</strong> running in WebAssembly (zero server).</p>" +
+  "<p>Try typing <code>GET /hello/John?lang=Ruby</code> or <code>GET /api/items/42</code> in the bar above!</p></div>"
 end
 
 get "/hello/:name" do |res|
   lang = res.params["lang"] || "mruby"
-  "<h1>Hello, #{res.params['name']}!</h1><p>Powered by #{lang} on ritevm (WebAssembly).</p>"
+  "<div style='font-family:system-ui,sans-serif;padding:16px;border-left:4px solid #1f883d'>" +
+  "<h1 style='margin-top:0'>Hello, #{res.params['name']}!</h1>" +
+  "<p>Powered by <strong>#{lang}</strong> on <code>ritevm.wasm</code>.</p></div>"
 end
 
 get "/api/items/:id" do |res|

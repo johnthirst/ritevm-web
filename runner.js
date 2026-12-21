@@ -15,6 +15,10 @@ const stopButton = document.getElementById("stop");
 const clearButton = document.getElementById("clear");
 const statusEl = document.getElementById("status");
 const outputEl = document.getElementById("output");
+const previewWrap = document.getElementById("preview-wrap");
+const reqUrlInput = document.getElementById("req-url");
+const sendReqBtn = document.getElementById("send-req");
+const htmlPreview = document.getElementById("html-preview");
 
 let worker = null;
 let runId = 0;
@@ -52,6 +56,33 @@ async function loadPreset(val) {
   }
 }
 
+function updateHtmlPreview() {
+  const txt = outputEl.textContent || "";
+  /* Extract HTML body from either MiniSinatra output or raw HTML printed by Ruby */
+  const lines = txt.split(/\r?\n/).filter((l) => !l.startsWith("=== Timing:"));
+  const bodyLines = [];
+  let inHtml = false;
+  for (const line of lines) {
+    if (line.startsWith("=== ") && line.includes("-> HTTP ")) {
+      inHtml = line.includes("text/html");
+      continue;
+    }
+    if (inHtml) bodyLines.push(line);
+  }
+  const html = bodyLines.join("\n").trim();
+  if (html && /<[a-z][\s\S]*>/i.test(html)) {
+    previewWrap.style.display = "block";
+    htmlPreview.srcdoc = html;
+  } else if (sampleSelect.value.includes("Sinatra")) {
+    previewWrap.style.display = "block";
+    htmlPreview.srcdoc = "<pre style='font-family:monospace;padding:12px;'>" +
+      txt.replace(/&/g, "&amp;").replace(/</g, "&lt;") + "</pre>";
+  } else {
+    previewWrap.style.display = "none";
+    htmlPreview.srcdoc = "";
+  }
+}
+
 function finish(message) {
   runId++;
   if (worker) worker.terminate();
@@ -59,6 +90,7 @@ function finish(message) {
   runButton.disabled = false;
   stopButton.disabled = true;
   statusEl.textContent = message;
+  updateHtmlPreview();
 }
 
 fileInput.addEventListener("change", async () => {
@@ -80,6 +112,19 @@ sampleSelect.addEventListener("change", () => loadPreset(sampleSelect.value));
 
 clearButton.addEventListener("click", () => {
   outputEl.textContent = "";
+  htmlPreview.srcdoc = "";
+});
+
+sendReqBtn.addEventListener("click", () => {
+  stdinInput.value = (reqUrlInput.value || "GET /").trim() + "\n";
+  runButton.click();
+});
+
+reqUrlInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    sendReqBtn.click();
+  }
 });
 
 runButton.addEventListener("click", async () => {
